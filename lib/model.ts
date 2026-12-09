@@ -106,6 +106,8 @@ export interface BoardRow {
   watchlist: boolean;
   age_days: number | null;
   implied_value_usd: number;
+  momentum_score: number | null;
+  momentum_band: MomentumBand;
   model: {
     base_multiple: number;
     growth_pct: number;
@@ -133,6 +135,8 @@ export interface RadarRow {
   watchlist: boolean;
   age_days: number | null;
   implied_value_usd: number;
+  momentum_score: number | null;
+  momentum_band: MomentumBand;
   growth_multiplier: number;
   maturity_multiplier: number;
   chains_multiplier: number;
@@ -162,6 +166,8 @@ export interface RadarData {
   board_size: number;
   early_size: number;
   live_size: number;
+  momentum_counts: Record<string, number>;
+  momentum_notes: Record<string, string>;
   total_tvl: number;
   category_totals: Record<string, number>;
   rows: RadarRow[];
@@ -238,6 +244,57 @@ export function impliedValue(
   return { implied, growthPct, growthMult, maturityMult, chainsMult, domMult, share, age };
 }
 
+/** The momentum bands, from the strongest weekly move to a missing reading. */
+export const MOMENTUM_BANDS = ['SURGING', 'CLIMBING', 'FLAT', 'FADING', 'NO DATA'] as const;
+
+/** One of the momentum bands. */
+export type MomentumBand = (typeof MOMENTUM_BANDS)[number];
+
+/**
+ * A protocol's momentum index, 0 to 100, from its seven-day TVL change alone.
+ *
+ * The index is a straight rescaling of the weekly move: a 50% fall reads 0, a flat week reads 25,
+ * a 50% rise reads 50, a 100% rise reads 75 and a 150% rise reads 100. Moves outside that window
+ * are pinned to its ends, so one wild week cannot stretch the scale, and a missing reading stays
+ * missing instead of pretending to be flat. The index is a direction gauge, not a second value
+ * model: the ranking still comes from implied value, and momentum only says which rows are hot.
+ */
+export function momentumScore(change7d: number | null): number | null {
+  if (change7d === null || !Number.isFinite(change7d)) return null;
+  const pinned = Math.min(150, Math.max(-50, change7d));
+  return Math.round(((pinned + 50) / 200) * 100);
+}
+
+/**
+ * The band a protocol's seven-day change puts it in: surging past +25%, climbing past +5%,
+ * flat within 5% either way, fading past -5%, and no data when the snapshot carries no reading.
+ * The cut points are wide on purpose: a week of ordinary wobble should not flip a label.
+ */
+export function momentumBand(change7d: number | null): MomentumBand {
+  if (change7d === null || !Number.isFinite(change7d)) return 'NO DATA';
+  if (change7d >= 25) return 'SURGING';
+  if (change7d >= 5) return 'CLIMBING';
+  if (change7d > -5) return 'FLAT';
+  return 'FADING';
+}
+
+/** One plain sentence per band, for the dashboard's detail view. */
+export const MOMENTUM_NOTES: Record<MomentumBand, string> = {
+  SURGING: 'TVL jumped more than a quarter in a week: farmers are piling in faster than the board expected.',
+  CLIMBING: 'TVL is growing steadily this week: the protocol is gaining ground without a spike.',
+  FLAT: 'TVL barely moved this week: the protocol is holding its size while the market decides.',
+  FADING: 'TVL fell more than five percent this week: farmers are leaving faster than they arrive.',
+  'NO DATA': 'The snapshot carries no seven-day reading for this protocol, so there is no momentum to show.',
+};
+
+/** How many board rows fall in each momentum band. */
+export function momentumCounts(rows: Array<{ momentum_band: MomentumBand }>): Record<string, number> {
+  const counts: Record<string, number> = {};
+  for (const band of MOMENTUM_BANDS) counts[band] = 0;
+  for (const row of rows) counts[row.momentum_band] = (counts[row.momentum_band] ?? 0) + 1;
+  return counts;
+}
+
 /** DefiLlama's version-marker rule: a name ending in a release is a pool of another protocol. */
 const VERSIONED = /\s(V\d+(\.\d+)?|v\d+(\.\d+)?|\d+\.\d+)$/;
 
@@ -294,6 +351,8 @@ export function buildBoard(snapshot: Snapshot, model: ModelConstants = MODEL): B
     watchlist: snapshot.watchlist.includes(s.p.slug),
     age_days: s.v.age,
     implied_value_usd: s.v.implied,
+    momentum_score: momentumScore(s.p.change_7d),
+    momentum_band: momentumBand(s.p.change_7d),
     model: {
       base_multiple: model.base_multiple,
       growth_pct: s.v.growthPct,
@@ -524,6 +583,8 @@ export function radarRow(row: BoardRow): RadarRow {
     watchlist: row.watchlist,
     age_days: row.age_days,
     implied_value_usd: row.implied_value_usd,
+    momentum_score: row.momentum_score,
+    momentum_band: row.momentum_band,
     growth_multiplier: row.model.growth_multiplier,
     maturity_multiplier: row.model.maturity_multiplier,
     chains_multiplier: row.model.chains_multiplier,
@@ -550,6 +611,8 @@ export function buildRadar(snapshot: Snapshot, model: ModelConstants = MODEL): {
     board_size: board.length,
     early_size: early,
     live_size: live.length,
+    momentum_counts: momentumCounts(board),
+    momentum_notes: MOMENTUM_NOTES,
     total_tvl: totals.total,
     category_totals: categoryTotalsOut,
     rows: board.map(radarRow),
