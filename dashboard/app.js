@@ -9,6 +9,7 @@
   if (!DATA) return;
   var app = document.getElementById('board');
   var state = { q: '', category: 'all', tab: 'pre-token', sort: 'implied', dir: -1, view: 'board', selected: null };
+  var momentumFilter = 'all';
 
   var usd = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 0 });
   function fmtUsd(n) {
@@ -167,6 +168,7 @@
     var q = state.q.trim().toLowerCase();
     return DATA.rows.filter(function (r) {
       if (state.category !== 'all' && r.category !== state.category) return false;
+      if (momentumFilter !== 'all' && r.momentum_band !== momentumFilter) return false;
       if (!q) return true;
       var hay = [r.name, r.slug, r.category, (r.chains || []).join(' ')].join(' ').toLowerCase();
       return hay.indexOf(q) >= 0;
@@ -180,6 +182,7 @@
       else if (key === 'tvl') { av = a.tvl_usd; bv = b.tvl_usd; }
       else if (key === 'growth') { av = a.change_7d === null ? -Infinity : a.change_7d; bv = b.change_7d === null ? -Infinity : b.change_7d; }
       else if (key === 'age') { av = a.age_days === null ? Infinity : a.age_days; bv = b.age_days === null ? Infinity : b.age_days; }
+      else if (key === 'momentum') { av = a.momentum_score === null || a.momentum_score === undefined ? -1 : a.momentum_score; bv = b.momentum_score === null || b.momentum_score === undefined ? -1 : b.momentum_score; }
       else { av = a.implied_value_usd; bv = b.implied_value_usd; }
       if (av < bv) return -state.dir;
       if (av > bv) return state.dir;
@@ -208,7 +211,8 @@
         el('div', { class: 'fact' }, el('span', { text: 'Watchlist covered' }), el('b', { text: DATA.watchlist_size + ' / ' + DATA.watchlist_size })),
         el('div', { class: 'fact' }, el('span', { text: 'Pre-token rows scored' }), el('b', { text: String(DATA.board_size) })),
         el('div', { class: 'fact' }, el('span', { text: 'Early rows below the floor' }), el('b', { text: String(DATA.early_size) })),
-        el('div', { class: 'fact' }, el('span', { text: 'Live-token protocols set aside' }), el('b', { text: String(DATA.live_size) }))
+        el('div', { class: 'fact' }, el('span', { text: 'Live-token protocols set aside' }), el('b', { text: String(DATA.live_size) })),
+        el('div', { class: 'fact' }, el('span', { text: 'Surging this week' }), el('b', { text: String((DATA.momentum_counts && DATA.momentum_counts.SURGING) || 0) }))
       )
     );
   }
@@ -222,11 +226,17 @@
       categories.map(function (c) { return el('option', { value: c, text: c, selected: c === state.category ? 'selected' : null }); })
     );
     select.addEventListener('change', function () { state.category = select.value; writeHash(); render(); });
+    var bands = ['all'].concat(DATA.momentum_counts ? Object.keys(DATA.momentum_counts) : []);
+    var bandSelect = el('select', { id: 'momentum', 'aria-label': 'Filter by momentum band' },
+      bands.map(function (b) { return el('option', { value: b, text: b === 'all' ? 'All momentum' : b, selected: b === momentumFilter ? 'selected' : null }); })
+    );
+    bandSelect.addEventListener('change', function () { momentumFilter = bandSelect.value; render(); });
     var pre = el('button', { type: 'button', 'aria-pressed': state.tab === 'pre-token' ? 'true' : 'false', text: 'Pre-token', onclick: function () { state.tab = 'pre-token'; state.view = 'board'; state.selected = null; writeHash(); render(); } });
     var live = el('button', { type: 'button', 'aria-pressed': state.tab === 'live' ? 'true' : 'false', text: 'Live token', onclick: function () { state.tab = 'live'; state.view = 'board'; state.selected = null; writeHash(); render(); } });
     return el('div', { class: 'controls' },
       el('div', { class: 'field' }, el('label', { for: 'q', text: 'Search' }), search),
       el('div', { class: 'field' }, el('label', { for: 'category', text: 'Category' }), select),
+      el('div', { class: 'field' }, el('label', { for: 'momentum', text: 'Momentum' }), bandSelect),
       el('div', { class: 'field' }, el('span', { class: 'sub', text: 'Token status' }), el('div', { class: 'tabs' }, pre, live)),
       el('span', { class: 'count', text: state.tab === 'pre-token' ? rows().length + ' rows shown' : DATA.live.length + ' live-token protocols' })
     );
@@ -243,6 +253,15 @@
 
   function pillFor(r) {
     return el('span', { class: 'pill ' + (r.watchlist ? 'watch' : 'early'), text: r.watchlist ? 'WATCHLIST' : 'EARLY' });
+  }
+
+  // The momentum badge: the band's word plus its 0..100 index, or NO DATA when the snapshot
+  // carries no seven-day reading. The colour follows the band, not the rank.
+  function momentumBadgeFor(r) {
+    var band = r.momentum_band || 'NO DATA';
+    var cls = band === 'SURGING' ? 'surge' : band === 'CLIMBING' ? 'climb' : band === 'FADING' ? 'fade' : 'flat';
+    var label = band === 'NO DATA' ? 'NO DATA' : band + ' ' + (r.momentum_score === null || r.momentum_score === undefined ? 'n/a' : r.momentum_score);
+    return el('span', { class: 'mom ' + cls, text: label });
   }
 
   function boardTable() {
@@ -272,6 +291,7 @@
         )),
         el('td', { class: 'num', text: fmtUsd(r.tvl_usd) }),
         el('td', { class: 'num ' + growthClass, text: growth }),
+        el('td', null, momentumBadgeFor(r)),
         el('td', { class: 'num', text: fmtAge(r.age_days) }),
         el('td', null, el('div', { class: 'implied' },
           el('div', { class: 'bar', 'aria-hidden': 'true' }, el('i', { style: 'width:' + Math.max(3, Math.round((r.implied_value_usd / max) * 100)) + '%' })),
@@ -290,6 +310,7 @@
             sortHeader('name', 'Protocol'),
             sortHeader('tvl', 'TVL'),
             sortHeader('growth', '7d'),
+            sortHeader('momentum', 'Momentum'),
             sortHeader('age', 'Age'),
             sortHeader('implied', 'Implied value'),
             el('th', { scope: 'col', text: 'List' })
@@ -336,6 +357,7 @@
         'implied = round( tvl_usd x ' + m.base_multiple + ' x (1 + clamp(change_7d, ' + m.growth_floor + ', ' + m.growth_cap + ') / 100 x ' + m.growth_weight + ') x (' + m.maturity_floor + ' + min(age_days, ' + m.maturity_days + ') / ' + m.maturity_days + ' x ' + m.maturity_range + ') x (1 + ' + m.chains_step + ' x min(chains - 1, ' + m.chains_max_extra + ')) x (1 + ' + m.dominance_weight + ' x min(category share, ' + m.dominance_cap + ') / ' + m.dominance_cap + ') )'
       ),
       el('p', { class: 'sub', text: 'TVL, seven-day growth, age, chain count and category share come from the snapshot. Age is the time since the protocol was first listed, the best record of how long it has run with no token; an unlisted age uses ' + m.unknown_age_days + ' days. Chain breadth rewards a protocol live on more chains; category share rewards one that leads its category. The early radar is every pre-token protocol below the watchlist floor, by TVL, and the live-token protocols are set aside with their market caps shown.' }),
+      el('p', { class: 'sub', text: 'Momentum is a separate gauge, not part of implied value: the seven-day move is rescaled to a 0..100 index and a band (surging, climbing, flat, fading, or no data), so the board can say which rows are hot without letting one hot week rewrite the ranking.' }),
       el('div', { class: 'check' + (check.bad === 0 ? '' : ' bad'), text: checkLine })
     );
   }
@@ -368,6 +390,8 @@
     var cells = [
       ['TVL', fmtUsd(row.tvl_usd)],
       ['Seven-day growth', fmtPct(row.change_7d)],
+      ['Momentum index', row.momentum_score === null || row.momentum_score === undefined ? 'n/a' : String(row.momentum_score) + ' / 100'],
+      ['Momentum band', row.momentum_band || 'NO DATA'],
       ['Growth multiplier', fmtMult(row.growth_multiplier)],
       ['Age with no token', fmtAge(row.age_days)],
       ['Maturity multiplier', fmtMult(row.maturity_multiplier)],
@@ -392,6 +416,7 @@
           el('div', { class: 'detail-big' }, el('small', { text: 'Implied value' }), fmtUsd(row.implied_value_usd))
         ),
         grid,
+        el('p', { class: 'mom-note', text: (DATA.momentum_notes && DATA.momentum_notes[row.momentum_band]) || '' }),
         el('section', { class: 'detail-section' },
           el('h3', { text: 'Model check' }),
           el('p', { class: 'check' + (recomputed === row.implied_value_usd ? '' : ' bad'), text: 'Recomputed from the snapshot figures: ' + fmtUsd(recomputed) + (recomputed === row.implied_value_usd ? ', the same number board.json carries.' : ', which differs from the board: the data would be stale.') + ' This is an estimate, not a price.' })
